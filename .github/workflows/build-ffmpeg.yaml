@@ -1,8 +1,8 @@
-name: Build Windows and Linux FFmpeg
+name: Build FFmpeg
 
-# Builds the LGPL FFmpeg shared libraries FSO uses on Windows (x86, x64, ARM64) and Linux (x86_64, aarch64), with the
-# configure options from doc/FFmpeg.md. The release tarball is checked against its SHA-256 before it is built.
-# --disable-autodetect keeps whatever the build machine has installed out of the libraries.
+# Builds the LGPL FFmpeg shared libraries FSO uses on macOS (universal arm64 + x86_64), Windows (x86, x64, ARM64) and
+# Linux (x86_64, aarch64), with the configure options from doc/FFmpeg.md. The release tarball is checked against its
+# SHA-256 before it is built. --disable-autodetect keeps whatever the build machine has installed out of the libraries.
 on:
   workflow_dispatch:
   push:
@@ -17,6 +17,57 @@ env:
     --disable-network --disable-encoders --disable-hwaccels --disable-muxers --disable-debug
 
 jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - name: Tools
+        run: brew install nasm pkg-config
+
+      - name: Source
+        run: |
+          curl -sSfL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
+          echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | shasum -a 256 -c -
+          tar -xJf ffmpeg.tar.xz
+          mv "ffmpeg-${FFMPEG_VERSION}" src
+
+      - name: Build both architectures
+        run: |
+          set -e
+          for arch in arm64 x86_64; do
+            if [ "$arch" = arm64 ]; then min=11.0; else min=10.15; fi
+            mkdir "build-$arch" && cd "build-$arch"
+            ../src/configure --prefix="$GITHUB_WORKSPACE/out-$arch" \
+              --enable-cross-compile --target-os=darwin --arch="$arch" --cc="clang -arch $arch" \
+              --extra-cflags="-mmacosx-version-min=$min" --extra-ldflags="-mmacosx-version-min=$min" \
+              --install-name-dir="@executable_path/../Frameworks" --enable-zlib $COMMON_OPTIONS
+            make -j"$(sysctl -n hw.ncpu)"
+            make install
+            cd ..
+          done
+
+      - name: Join into universal dylibs and sign them
+        run: |
+          set -e
+          mkdir -p out/lib
+          cp -R out-arm64/include out/include
+          cd out-arm64/lib
+          for f in *.dylib; do
+            if [ -L "$f" ]; then
+              cp -P "$f" "../../out/lib/$f"
+            else
+              lipo -create "$f" "../../out-x86_64/lib/$f" -output "../../out/lib/$f"
+            fi
+          done
+          cd ../../out/lib
+          # the linker signs only the native arm64 slice; sign both, as the 3.4 libraries were
+          for f in *.dylib; do [ -L "$f" ] || codesign -s - --force "$f"; done
+          for f in *.dylib; do [ -L "$f" ] || { lipo -info "$f"; codesign -dv "$f" 2>&1 | grep -E 'Signature|Format'; otool -L "$f"; }; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-ffmpeg-${{ env.FFMPEG_VERSION }}
+          path: out
+
   windows:
     # MinGW cross-compile, as the current Windows libraries were; llvm-mingw covers ARM64 as well as x86 and x64.
     runs-on: ubuntu-24.04
@@ -65,7 +116,7 @@ jobs:
             --cross-prefix=${{ matrix.triple }}- --cc=${{ matrix.triple }}-clang --cxx=${{ matrix.triple }}-clang++ \
             --ar=llvm-ar --nm=llvm-nm --ranlib=llvm-ranlib --strip=llvm-strip \
             --enable-w32threads $COMMON_OPTIONS | tee configure.log
-          grep -E '^(threading support|External libraries|Enabled decoders)' -A2 configure.log
+          grep -E '^(threading support|External libraries)' -A2 configure.log
           make -j"$(nproc)"
           make install
 
@@ -73,6 +124,7 @@ jobs:
         run: |
           set -e
           cd out
+          rm -rf lib/pkgconfig share
           # MSVC import libraries next to the DLLs, as in the current bin folders
           for def in lib/*.def; do
             base=$(basename "$def" .def)
@@ -124,10 +176,11 @@ jobs:
           fi
           tar -xJf ffmpeg.tar.xz && mkdir build && cd build
           "../ffmpeg-${FFMPEG_VERSION}/configure" --prefix=/work/out --arch="$ARCH" \
-            --enable-pthreads --enable-zlib --pkg-config-flags=--static $COMMON_OPTIONS | tee configure.log
+            --enable-pthreads --enable-zlib $COMMON_OPTIONS | tee configure.log
           grep -E '^(threading support|External libraries)' -A2 configure.log
           make -j"$(nproc)"
           make install
+          rm -rf /work/out/share /work/out/lib/pkgconfig
           cd /work/out/lib
           strip --strip-unneeded *.so.*.*.*
           ls -la
@@ -141,3 +194,25 @@ jobs:
         with:
           name: ${{ matrix.folder }}-ffmpeg-${{ env.FFMPEG_VERSION }}
           path: out
+
+  assemble:
+    # One artifact laid out like the repository: <platform>/ffmpeg for every platform.
+    needs: [mac, windows, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+      - name: Lay out
+        run: |
+          set -e
+          for d in built/*-ffmpeg-${FFMPEG_VERSION}; do
+            platform=$(basename "$d" "-ffmpeg-${FFMPEG_VERSION}")
+            mkdir -p "repo/$platform"
+            cp -R "$d" "repo/$platform/ffmpeg"
+          done
+          find repo -maxdepth 3 | sort
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-${{ env.FFMPEG_VERSION }}-all-platforms
+          path: repo
