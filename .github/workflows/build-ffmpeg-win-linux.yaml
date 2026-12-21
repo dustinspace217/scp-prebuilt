@@ -1,0 +1,143 @@
+name: Build Windows and Linux FFmpeg
+
+# Builds the LGPL FFmpeg shared libraries FSO uses on Windows (x86, x64, ARM64) and Linux (x86_64, aarch64), with the
+# configure options from doc/FFmpeg.md. The release tarball is checked against its SHA-256 before it is built.
+# --disable-autodetect keeps whatever the build machine has installed out of the libraries.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ffmpeg-61-build]
+
+env:
+  FFMPEG_VERSION: 6.1.7
+  FFMPEG_SHA256: bda602e66efa78163a8c6d3280b984f75e680d6fe4d521761fa8d72c816e2e08
+  COMMON_OPTIONS: >-
+    --enable-shared --disable-static --disable-autodetect
+    --disable-programs --disable-doc --disable-avdevice --disable-postproc --disable-avfilter
+    --disable-network --disable-encoders --disable-hwaccels --disable-muxers --disable-debug
+
+jobs:
+  windows:
+    # MinGW cross-compile, as the current Windows libraries were; llvm-mingw covers ARM64 as well as x86 and x64.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - folder: win32
+            triple: i686-w64-mingw32
+            arch: i686
+            machine: i386
+          - folder: win64
+            triple: x86_64-w64-mingw32
+            arch: x86_64
+            machine: i386:x86-64
+          - folder: winarm64
+            triple: aarch64-w64-mingw32
+            arch: aarch64
+            machine: arm64
+    env:
+      LLVM_MINGW: llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64
+      LLVM_MINGW_SHA256: 7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be
+    steps:
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm make pkg-config
+          curl -sSfL -o llvm-mingw.tar.xz "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/${LLVM_MINGW}.tar.xz"
+          echo "${LLVM_MINGW_SHA256}  llvm-mingw.tar.xz" | sha256sum -c -
+          tar -xJf llvm-mingw.tar.xz
+          echo "$GITHUB_WORKSPACE/${LLVM_MINGW}/bin" >> "$GITHUB_PATH"
+
+      - name: Source
+        run: |
+          curl -sSfL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
+          echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | sha256sum -c -
+          tar -xJf ffmpeg.tar.xz
+          mv "ffmpeg-${FFMPEG_VERSION}" src
+
+      - name: Build
+        run: |
+          set -e
+          mkdir build && cd build
+          ../src/configure --prefix="$GITHUB_WORKSPACE/out" \
+            --enable-cross-compile --target-os=mingw32 --arch=${{ matrix.arch }} \
+            --cross-prefix=${{ matrix.triple }}- --cc=${{ matrix.triple }}-clang --cxx=${{ matrix.triple }}-clang++ \
+            --ar=llvm-ar --nm=llvm-nm --ranlib=llvm-ranlib --strip=llvm-strip \
+            --enable-w32threads $COMMON_OPTIONS | tee configure.log
+          grep -E '^(threading support|External libraries|Enabled decoders)' -A2 configure.log
+          make -j"$(nproc)"
+          make install
+
+      - name: Lay out like the current prebuilt
+        run: |
+          set -e
+          cd out
+          # MSVC import libraries next to the DLLs, as in the current bin folders
+          for def in lib/*.def; do
+            base=$(basename "$def" .def)
+            llvm-dlltool -m ${{ matrix.machine }} -d "$def" -D "$base.dll" -l "bin/${base%-*}.lib"
+          done
+          ls -la bin lib
+          for dll in bin/*.dll; do echo "== $dll"; llvm-objdump -p "$dll" | grep 'DLL Name'; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.folder }}-ffmpeg-${{ env.FFMPEG_VERSION }}
+          path: out
+
+  linux:
+    # Built in manylinux2014 (CentOS 7, glibc 2.17), the same glibc floor as the current Linux libraries. The build
+    # runs through docker run, because the upload action cannot run inside a glibc 2.17 job container.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - folder: linux
+            runner: ubuntu-24.04
+            image: quay.io/pypa/manylinux2014_x86_64
+            arch: x86_64
+          - folder: linux_arm64
+            runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux2014_aarch64
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      NASM_VERSION: 2.16.03
+      NASM_SHA256: 1412a1c760bbd05db026b6c0d1657affd6631cd0a63cddb6f73cc6d4aa616148
+    steps:
+      - name: Source
+        run: |
+          curl -sSfL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
+          echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | sha256sum -c -
+          curl -sSfL -o nasm.tar.xz "https://www.nasm.us/pub/nasm/releasebuilds/${NASM_VERSION}/nasm-${NASM_VERSION}.tar.xz"
+          echo "${NASM_SHA256}  nasm.tar.xz" | sha256sum -c -
+
+      - name: Build
+        run: |
+          cat > build.sh <<'EOF'
+          set -e
+          cd /work
+          yum -y -q install zlib-devel
+          if [ "$ARCH" = x86_64 ]; then
+            tar -xJf nasm.tar.xz && cd "nasm-${NASM_VERSION}" && ./configure -q --prefix=/usr/local && make -j"$(nproc)" && make install && cd ..
+          fi
+          tar -xJf ffmpeg.tar.xz && mkdir build && cd build
+          "../ffmpeg-${FFMPEG_VERSION}/configure" --prefix=/work/out --arch="$ARCH" \
+            --enable-pthreads --enable-zlib --pkg-config-flags=--static $COMMON_OPTIONS | tee configure.log
+          grep -E '^(threading support|External libraries)' -A2 configure.log
+          make -j"$(nproc)"
+          make install
+          cd /work/out/lib
+          strip --strip-unneeded *.so.*.*.*
+          ls -la
+          for f in *.so.*.*.*; do echo "== $f"; objdump -p "$f" | grep -E 'NEEDED|SONAME'; objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1; done
+          chown -R "$OWNER" /work/out
+          EOF
+          docker run --rm -v "$PWD:/work" -e ARCH=${{ matrix.arch }} -e FFMPEG_VERSION -e NASM_VERSION -e COMMON_OPTIONS \
+            -e OWNER="$(id -u):$(id -g)" ${{ matrix.image }} bash /work/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.folder }}-ffmpeg-${{ env.FFMPEG_VERSION }}
+          path: out
