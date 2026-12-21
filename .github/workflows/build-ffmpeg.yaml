@@ -62,11 +62,13 @@ jobs:
           # the linker signs only the native arm64 slice; sign both, as the 3.4 libraries were
           for f in *.dylib; do [ -L "$f" ] || codesign -s - --force "$f"; done
           for f in *.dylib; do [ -L "$f" ] || { lipo -info "$f"; codesign -dv "$f" 2>&1 | grep -E 'Signature|Format'; otool -L "$f"; }; done
+          cd "$GITHUB_WORKSPACE" && rm -rf out/lib/pkgconfig out/share && tar -C out -cf mac.tar .
 
+      # a tar, because the artifact upload would turn the libraries' symlinks into copies
       - uses: actions/upload-artifact@v4
         with:
           name: mac-ffmpeg-${{ env.FFMPEG_VERSION }}
-          path: out
+          path: mac.tar
 
   windows:
     # MinGW cross-compile, as the current Windows libraries were; llvm-mingw covers ARM64 as well as x86 and x64.
@@ -132,11 +134,12 @@ jobs:
           done
           ls -la bin lib
           for dll in bin/*.dll; do echo "== $dll"; llvm-objdump -p "$dll" | grep 'DLL Name'; done
+          cd "$GITHUB_WORKSPACE" && tar -C out -cf ${{ matrix.folder }}.tar .
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.folder }}-ffmpeg-${{ env.FFMPEG_VERSION }}
-          path: out
+          path: ${{ matrix.folder }}.tar
 
   linux:
     # Built in manylinux2014 (CentOS 7, glibc 2.17), the same glibc floor as the current Linux libraries. The build
@@ -185,34 +188,37 @@ jobs:
           strip --strip-unneeded *.so.*.*.*
           ls -la
           for f in *.so.*.*.*; do echo "== $f"; objdump -p "$f" | grep -E 'NEEDED|SONAME'; objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1; done
-          chown -R "$OWNER" /work/out
+          cd /work && tar -C out -cf "$FOLDER.tar" .
+          chown -R "$OWNER" /work/out "/work/$FOLDER.tar"
           EOF
-          docker run --rm -v "$PWD:/work" -e ARCH=${{ matrix.arch }} -e FFMPEG_VERSION -e NASM_VERSION -e COMMON_OPTIONS \
-            -e OWNER="$(id -u):$(id -g)" ${{ matrix.image }} bash /work/build.sh
+          docker run --rm -v "$PWD:/work" -e ARCH=${{ matrix.arch }} -e FOLDER=${{ matrix.folder }} -e FFMPEG_VERSION \
+            -e NASM_VERSION -e COMMON_OPTIONS -e OWNER="$(id -u):$(id -g)" ${{ matrix.image }} bash /work/build.sh
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.folder }}-ffmpeg-${{ env.FFMPEG_VERSION }}
-          path: out
+          path: ${{ matrix.folder }}.tar
 
   assemble:
-    # One artifact laid out like the repository: <platform>/ffmpeg for every platform.
+    # One tar laid out like the repository: <platform>/ffmpeg for every platform.
     needs: [mac, windows, linux]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: built
+          merge-multiple: true
       - name: Lay out
         run: |
           set -e
-          for d in built/*-ffmpeg-${FFMPEG_VERSION}; do
-            platform=$(basename "$d" "-ffmpeg-${FFMPEG_VERSION}")
-            mkdir -p "repo/$platform"
-            cp -R "$d" "repo/$platform/ffmpeg"
+          for t in built/*.tar; do
+            platform=$(basename "$t" .tar)
+            mkdir -p "repo/$platform/ffmpeg"
+            tar -C "repo/$platform/ffmpeg" -xf "$t"
           done
-          find repo -maxdepth 3 | sort
+          find repo -maxdepth 4 | sort
+          tar -C repo -cf "ffmpeg-${FFMPEG_VERSION}-all-platforms.tar" .
       - uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-${{ env.FFMPEG_VERSION }}-all-platforms
-          path: repo
+          path: ffmpeg-${{ env.FFMPEG_VERSION }}-all-platforms.tar
