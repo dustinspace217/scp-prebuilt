@@ -2,10 +2,13 @@ name: FSO Windows test with the new FFmpeg
 
 # Builds FSO's unit tests with MSVC on the fs2open branch ci-test/ffmpeg617-win (FFmpeg.cmake with the 6.1.7 DLL
 # names), against the current official prebuilt package with only its ffmpeg folder replaced by the build from
-# run 50749478418, and runs the FFmpeg seek tests.
+# BUILD_RUN, and runs the FFmpeg seek tests and the rest of the unit tests.
 on:
   push:
     branches: [fso-win-test]
+
+env:
+  BUILD_RUN: "50758975664"
 
 jobs:
   build_windows:
@@ -45,12 +48,13 @@ jobs:
         with:
           name: ${{ matrix.folder }}-ffmpeg-6.1.7
           path: newffmpeg
-          run-id: 50749478418
+          run-id: ${{ env.BUILD_RUN }}
           github-token: ${{ github.token }}
       - name: Swap in the new FFmpeg
         shell: bash
         run: |
-          mv newffmpeg "$PREBUILT_ROOT/ffmpeg"
+          mkdir "$PREBUILT_ROOT/ffmpeg"
+          tar -C "$PREBUILT_ROOT/ffmpeg" -xf "newffmpeg/${{ matrix.folder }}.tar"
           ls "$PREBUILT_ROOT/ffmpeg/bin"
       - name: Configure CMake
         shell: bash
