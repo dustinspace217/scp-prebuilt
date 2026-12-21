@@ -34,8 +34,10 @@ jobs:
         run: |
           set -e
           curl -sSfL -o prebuilt.zip "https://github.com/scp-fs2open/scp-prebuilt/releases/download/bin-b561f6e8/bin-${{ matrix.folder }}.zip"
-          mkdir prebuilt-raw && cd prebuilt-raw && unzip -q ../prebuilt.zip && cd ..
-          root=$(dirname "$(find prebuilt-raw -maxdepth 3 -type d -name ffmpeg | head -1)")
+          7z x -oprebuilt-raw prebuilt.zip > /dev/null
+          found=$(find prebuilt-raw -maxdepth 3 -type d -name ffmpeg | head -1)
+          test -n "$found"
+          root=$(dirname "$found")
           echo "package root: $root"; ls "$root"
           rm -rf "$root/ffmpeg"
           echo "PREBUILT_ROOT=$GITHUB_WORKSPACE/$root" >> "$GITHUB_ENV"
