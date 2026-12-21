@@ -1,0 +1,99 @@
+# One-off probe for the new-handler PR: which handler a failed "new" reaches under MSVC, with and without MFC.
+# Every step ends in success on purpose; the answers are in the step output.
+name: Probe new handler (MSVC, MFC)
+
+on:
+  push:
+    branches: [fso-win-test]
+
+jobs:
+  small_probes:
+    name: Handler probes
+    runs-on: windows-2025
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: dustinspace217/fs2open.github.com
+          ref: probe/new-handler-msvc
+      - name: Latest toolset
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VSROOT=%%i
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat"
+          cd probe
+          echo ==== plain, DLL runtime
+          cl /nologo /EHsc /MD probe_plain.cpp /Fe:plain_md.exe && plain_md.exe
+          echo ==== plain, static runtime
+          cl /nologo /EHsc /MT probe_plain.cpp /Fe:plain_mt.exe && plain_mt.exe
+          echo ==== MFC in a shared DLL (what FSO's builds with qtFRED use)
+          cl /nologo /EHsc /MD /D_AFXDLL /DNO_WARN_MBCS_MFC_DEPRECATION probe_mfc.cpp /Fe:mfc_dll.exe && mfc_dll.exe
+          echo ==== MFC linked statically
+          cl /nologo /EHsc /MT /DNO_WARN_MBCS_MFC_DEPRECATION probe_mfc.cpp /Fe:mfc_static.exe && mfc_static.exe
+          echo ==== done
+          exit /b 0
+      - name: Install v143 ATL/MFC (what FSO's CI builds FRED2 with)
+        shell: pwsh
+        continue-on-error: true
+        run: ci/windows/install_v143_atlmfc.ps1
+      - name: v143 toolset (14.44)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VSROOT=%%i
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44
+          cd probe
+          echo ==== v143 plain, DLL runtime
+          cl /nologo /EHsc /MD probe_plain.cpp /Fe:plain_md143.exe && plain_md143.exe
+          echo ==== v143 MFC in a shared DLL
+          cl /nologo /EHsc /MD /D_AFXDLL /DNO_WARN_MBCS_MFC_DEPRECATION probe_mfc.cpp /Fe:mfc_dll143.exe && mfc_dll143.exe
+          echo ==== v143 MFC linked statically
+          cl /nologo /EHsc /MT /DNO_WARN_MBCS_MFC_DEPRECATION probe_mfc.cpp /Fe:mfc_static143.exe && mfc_static143.exe
+          echo ==== done
+          exit /b 0
+
+  freespace:
+    name: FreeSpace with a forced failed new
+    runs-on: windows-2025
+    continue-on-error: true
+    steps:
+      - name: Prepare Environment
+        run: choco install ninja
+      - uses: actions/checkout@v4
+        with:
+          repository: dustinspace217/fs2open.github.com
+          ref: probe/new-handler-msvc
+          submodules: true
+      - name: Set workspace as safe
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Install v143 ATL/MFC
+        shell: pwsh
+        run: ci/windows/install_v143_atlmfc.ps1
+      - name: Configure CMake
+        shell: bash
+        run: |
+          mkdir build
+          cd build
+          cmake -DFSO_USE_SPEECH=ON -DFSO_FATAL_WARNINGS=ON -DFSO_USE_VOICEREC=OFF -DFSO_BUILD_TESTS=OFF \
+              -DFORCED_SIMD_INSTRUCTIONS=SSE2 -G "Visual Studio 18 2026" -T "v143" -A x64 \
+              -DQT_USE_PRECOMPILED=ON -DCMAKE_BUILD_TYPE=Release ..
+      - name: Compile FreeSpace
+        working-directory: ./build
+        shell: bash
+        run: cmake --build . --config Release --target Freespace2 -- /verbosity:minimal
+      - name: Run it (the forced failed new is right after the Windows stack-trace setup, below the handler install)
+        working-directory: ./build
+        shell: bash
+        run: |
+          exe=$(find bin -name 'fs2_open*.exe' | head -1)
+          echo "running $exe"
+          "$exe" > out.txt 2> err.txt &
+          pid=$!
+          sleep 25
+          echo "---- windows with a title, 25 s after the start"
+          powershell -NoProfile -Command "Get-Process | Where-Object { \$_.MainWindowTitle } | Select-Object ProcessName, MainWindowTitle | Format-Table -AutoSize | Out-String -Width 200"
+          if kill -0 "$pid" 2>/dev/null; then echo "still running after 25 s (waiting on its error box, or stuck)"; else wait "$pid"; echo "exited by itself with code $?"; fi
+          taskkill //F //IM "$(basename "$exe")" > /dev/null 2>&1 || true
+          echo "---- stderr"; cat err.txt
+          echo "---- stdout"; cat out.txt
+          echo "---- the out-of-memory message reached stderr: $(grep -c 'Out of memory' err.txt)"
+          exit 0
