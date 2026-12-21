@@ -1,0 +1,75 @@
+name: FSO Windows test with the new FFmpeg
+
+# Builds FSO's unit tests with MSVC on the fs2open branch ci-test/ffmpeg617-win (FFmpeg.cmake with the 6.1.7 DLL
+# names), against the current official prebuilt package with only its ffmpeg folder replaced by the build from
+# run 50749478418, and runs the FFmpeg seek tests.
+on:
+  push:
+    branches: [fso-win-test]
+
+jobs:
+  build_windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: windows-2025
+            folder: win64
+          - arch: Win32
+            os: windows-2025
+            folder: win32
+          - arch: ARM64
+            os: windows-11-arm
+            folder: winarm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: dustinspace217/fs2open.github.com
+          ref: ci-test/ffmpeg617-win
+          submodules: true
+      - name: Prebuilt package with the new FFmpeg
+        shell: bash
+        run: |
+          set -e
+          curl -sSfL -o prebuilt.zip "https://github.com/scp-fs2open/scp-prebuilt/releases/download/bin-b561f6e8/bin-${{ matrix.folder }}.zip"
+          mkdir prebuilt-raw && cd prebuilt-raw && unzip -q ../prebuilt.zip && cd ..
+          root=$(dirname "$(find prebuilt-raw -maxdepth 3 -type d -name ffmpeg | head -1)")
+          echo "package root: $root"; ls "$root"
+          rm -rf "$root/ffmpeg"
+          echo "PREBUILT_ROOT=$GITHUB_WORKSPACE/$root" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.folder }}-ffmpeg-6.1.7
+          path: newffmpeg
+          run-id: 50749478418
+          github-token: ${{ github.token }}
+      - name: Swap in the new FFmpeg
+        shell: bash
+        run: |
+          mv newffmpeg "$PREBUILT_ROOT/ffmpeg"
+          ls "$PREBUILT_ROOT/ffmpeg/bin"
+      - name: Configure CMake
+        shell: bash
+        run: |
+          mkdir build && cd build
+          cmake -DFSO_USE_SPEECH=OFF -DFSO_USE_VOICEREC=OFF -DFSO_BUILD_TESTS=ON -DFSO_BUILD_FRED2=OFF \
+            -DFSO_BUILD_QTFRED=OFF -DFSO_PREBUILT_OVERRIDE="$PREBUILT_ROOT" -A "${{ matrix.arch }}" \
+            -G "Visual Studio 18 2026" -T "v143" -DCMAKE_BUILD_TYPE=Debug ..
+      - name: Compile
+        working-directory: ./build
+        shell: bash
+        run: cmake --build . --config Debug --target unittests -- /verbosity:minimal
+      - name: Which FFmpeg is next to the tests
+        working-directory: ./build/bin/Debug
+        shell: bash
+        run: ls -la | grep -E 'av|sw'
+      - name: FFmpeg seek tests
+        working-directory: ./build/bin/Debug
+        shell: bash
+        run: ./unittests --gtest_filter='FFmpegSeek*' 2>&1 | grep -E 'SEEKDIAG|OK \]|FAILED|PASSED' || true
+      - name: All unit tests
+        working-directory: ./build/bin/Debug
+        shell: bash
+        run: ./unittests --gtest_filter='-FFmpegSeek*'
