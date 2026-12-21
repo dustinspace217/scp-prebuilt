@@ -8,6 +8,9 @@ on:
   push:
     branches: [ffmpeg-61-build]
 
+permissions:
+  contents: read
+
 env:
   FFMPEG_VERSION: 6.1.7
   FFMPEG_SHA256: bda602e66efa78163a8c6d3280b984f75e680d6fe4d521761fa8d72c816e2e08
@@ -18,6 +21,7 @@ env:
 
 jobs:
   mac:
+    if: ${{ false }}  # fork test run: Windows only
     runs-on: macos-latest
     steps:
       - name: Tools
@@ -92,6 +96,9 @@ jobs:
     env:
       LLVM_MINGW: llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64
       LLVM_MINGW_SHA256: 7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be
+      # Windows has no system zlib, so it is built here and linked into the DLLs (PNG and APNG decoders need it)
+      ZLIB_VERSION: "1.4"
+      ZLIB_SHA256: 02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584
     steps:
       - name: Tools
         run: |
@@ -108,6 +115,18 @@ jobs:
           echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | sha256sum -c -
           tar -xJf ffmpeg.tar.xz
           mv "ffmpeg-${FFMPEG_VERSION}" src
+          curl -sSfL -o zlib.tar.gz "https://zlib.net/fossils/zlib-${ZLIB_VERSION}.tar.gz"
+          echo "${ZLIB_SHA256}  zlib.tar.gz" | sha256sum -c -
+          tar -xzf zlib.tar.gz
+
+      - name: Build zlib (static)
+        run: |
+          set -e
+          make -C "zlib-${ZLIB_VERSION}" -f win32/Makefile.gcc -j"$(nproc)" \
+            CC=${{ matrix.triple }}-clang AR=llvm-ar libz.a
+          mkdir -p zlib/include zlib/lib
+          cp "zlib-${ZLIB_VERSION}/zlib.h" "zlib-${ZLIB_VERSION}/zconf.h" zlib/include/
+          cp "zlib-${ZLIB_VERSION}/libz.a" zlib/lib/
 
       - name: Build
         run: |
@@ -117,8 +136,12 @@ jobs:
             --enable-cross-compile --target-os=mingw32 --arch=${{ matrix.arch }} \
             --cross-prefix=${{ matrix.triple }}- --cc=${{ matrix.triple }}-clang --cxx=${{ matrix.triple }}-clang++ \
             --ar=llvm-ar --nm=llvm-nm --ranlib=llvm-ranlib --strip=llvm-strip \
-            --enable-w32threads $COMMON_OPTIONS | tee configure.log
+            --enable-w32threads --enable-zlib \
+            --extra-cflags="-I$GITHUB_WORKSPACE/zlib/include" --extra-ldflags="-L$GITHUB_WORKSPACE/zlib/lib" \
+            $COMMON_OPTIONS | tee configure.log
           grep -E '^(threading support|External libraries)' -A2 configure.log
+          # stop here if zlib was not picked up: without it the PNG and APNG decoders are silently left out
+          grep -E '^#define CONFIG_(PNG|APNG)_DECODER 1$' config_components.h
           make -j"$(nproc)"
           make install
 
@@ -142,6 +165,7 @@ jobs:
           path: ${{ matrix.folder }}.tar
 
   linux:
+    if: ${{ false }}  # fork test run: Windows only
     # Built in manylinux2014 (CentOS 7, glibc 2.17), the same glibc floor as the current Linux libraries. The build
     # runs through docker run, because the upload action cannot run inside a glibc 2.17 job container.
     strategy:
@@ -150,11 +174,11 @@ jobs:
         include:
           - folder: linux
             runner: ubuntu-24.04
-            image: quay.io/pypa/manylinux2014_x86_64
+            image: quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd
             arch: x86_64
           - folder: linux_arm64
             runner: ubuntu-24.04-arm
-            image: quay.io/pypa/manylinux2014_aarch64
+            image: quay.io/pypa/manylinux2014_aarch64@sha256:9ca301a3e225feaec0fb59af402586a512dbf89d1c0db74984a7c9b60d20d1a0
             arch: aarch64
     runs-on: ${{ matrix.runner }}
     env:
@@ -200,6 +224,7 @@ jobs:
           path: ${{ matrix.folder }}.tar
 
   assemble:
+    if: ${{ false }}  # fork test run: Windows only
     # One tar laid out like the repository: <platform>/ffmpeg for every platform.
     needs: [mac, windows, linux]
     runs-on: ubuntu-24.04
