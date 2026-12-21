@@ -44,6 +44,7 @@ jobs:
           echo "package root: $root"; ls "$root"
           rm -rf "$root/ffmpeg"
           echo "PREBUILT_ROOT=$GITHUB_WORKSPACE/$root" >> "$GITHUB_ENV"
+          echo "PREBUILT_REL=$root" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           name: ${{ matrix.folder }}-ffmpeg-6.1.7
@@ -53,9 +54,10 @@ jobs:
       - name: Swap in the new FFmpeg
         shell: bash
         run: |
-          mkdir "$PREBUILT_ROOT/ffmpeg"
-          tar -C "$PREBUILT_ROOT/ffmpeg" -xf "newffmpeg/${{ matrix.folder }}.tar"
-          ls "$PREBUILT_ROOT/ffmpeg/bin"
+          # relative paths: this tar reads "D:" in a path as a remote host
+          mkdir "$PREBUILT_REL/ffmpeg"
+          tar -C "$PREBUILT_REL/ffmpeg" -xf "newffmpeg/${{ matrix.folder }}.tar"
+          ls "$PREBUILT_REL/ffmpeg/bin"
       - name: Configure CMake
         shell: bash
         run: |
