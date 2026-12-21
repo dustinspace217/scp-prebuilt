@@ -1,0 +1,64 @@
+name: Build macOS FFmpeg
+
+# Builds the LGPL FFmpeg libraries FSO uses on macOS, as universal (arm64 + x86_64) dylibs, with the configure
+# options from doc/FFmpeg.md. --disable-autodetect keeps Homebrew libraries on the runner out of the build.
+on:
+  push:
+    branches: [mac-ffmpeg-build]
+
+env:
+  FFMPEG_TAG: n6.1.7
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Tools
+        run: brew install nasm pkg-config
+
+      - name: Source
+        run: |
+          curl -L -o ffmpeg.tar.gz "https://github.com/FFmpeg/FFmpeg/archive/refs/tags/${FFMPEG_TAG}.tar.gz"
+          tar -xzf ffmpeg.tar.gz
+          mv "FFmpeg-${FFMPEG_TAG}" src
+
+      - name: Build both architectures
+        run: |
+          set -e
+          for arch in arm64 x86_64; do
+            if [ "$arch" = arm64 ]; then min=11.0; else min=10.15; fi
+            rm -rf "build-$arch"; mkdir "build-$arch"; cd "build-$arch"
+            ../src/configure \
+              --prefix="$GITHUB_WORKSPACE/out-$arch" \
+              --enable-cross-compile --target-os=darwin --arch="$arch" --cc="clang -arch $arch" \
+              --extra-cflags="-mmacosx-version-min=$min" --extra-ldflags="-mmacosx-version-min=$min" \
+              --install-name-dir="@executable_path/../Frameworks" \
+              --enable-shared --disable-static --pkg-config-flags=--static \
+              --disable-autodetect --enable-zlib \
+              --disable-programs --disable-doc --disable-avdevice --disable-postproc --disable-avfilter \
+              --disable-network --disable-encoders --disable-hwaccels --disable-muxers
+            make -j"$(sysctl -n hw.ncpu)"
+            make install
+            cd ..
+          done
+
+      - name: Join into universal dylibs
+        run: |
+          set -e
+          mkdir -p out/lib
+          cp -R out-arm64/include out/include
+          cd out-arm64/lib
+          for f in *.dylib; do
+            if [ -L "$f" ]; then
+              cp -P "$f" "../../out/lib/$f"
+            else
+              lipo -create "$f" "../../out-x86_64/lib/$f" -output "../../out/lib/$f"
+            fi
+          done
+          cd ../../out/lib
+          for f in *.dylib; do [ -L "$f" ] || { lipo -info "$f"; otool -L "$f"; otool -l "$f" | grep -A3 LC_BUILD_VERSION | grep minos; }; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-ffmpeg-${{ env.FFMPEG_TAG }}
+          path: out
