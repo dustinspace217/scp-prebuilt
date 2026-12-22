@@ -5,7 +5,7 @@ name: FSO Windows test with the new FFmpeg
 # BUILD_RUN, and runs the FFmpeg seek tests and the rest of the unit tests.
 on:
   push:
-    branches: [fso-win-test]
+    branches: [ci-test/win-msvcrt]
 
 env:
   BUILD_RUN: "50935383916"
