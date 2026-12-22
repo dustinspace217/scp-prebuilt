@@ -103,6 +103,8 @@ jobs:
           done
           ls -la bin lib
           for dll in bin/*.dll; do echo "== $dll"; llvm-objdump -p "$dll" | grep 'DLL Name' | tee -a imports.txt; done
+          # every DLL imports msvcrt, so a DLL that could not be read stops the job here
+          for dll in bin/*.dll; do llvm-objdump -p "$dll" | grep -q 'DLL Name: msvcrt.dll'; done
           # stop here if a DLL needs the Universal C Runtime, which Windows 7 and 8.1 do not include
           if grep -i 'api-ms-win-crt\|ucrtbase' imports.txt; then exit 1; fi
           rm imports.txt
