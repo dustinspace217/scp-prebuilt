@@ -44,14 +44,17 @@ in the install directory.
 ## Windows
 
 DLLs for x86, x64 and ARM64, cross-compiled on Linux with [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (the
-UCRT build, pinned by version and checksum in the workflow):
+msvcrt build, pinned by version and checksum in the workflow). Not its UCRT build: Windows 7 and 8.1 include `msvcrt.dll`
+but get the Universal C Runtime only from an update, and FSO needs it for nothing else. The workflow stops if a DLL
+imports it.
+
 - `--enable-cross-compile --target-os=mingw32 --arch=<i686|x86_64|aarch64> --cross-prefix=<triple>-` with the
   llvm-mingw clang, `llvm-ar`, `llvm-nm`, `llvm-ranlib` and `llvm-strip`, and `--enable-w32threads`.
 - Windows has no system zlib, so the workflow builds zlib (pinned by version and checksum) as a static library and
   passes `--enable-zlib`. The PNG and APNG decoders need it; FSO plays APNG files as movies.
 - The MSVC import libraries (`bin/<name>.lib`) are made from FFmpeg's `.def` files with `llvm-dlltool`.
 
-The DLLs depend only on KERNEL32, bcrypt, the Universal C Runtime and each other. FSO's `lib/FFmpeg.cmake` names the Windows
+The DLLs depend only on KERNEL32, bcrypt, msvcrt and each other. FSO's `lib/FFmpeg.cmake` names the Windows
 DLLs (`avcodec-60` and so on), so it has to change whenever an FFmpeg update changes a library's major version.
 
 ## Linux

@@ -91,8 +91,8 @@ jobs:
             arch: aarch64
             machine: arm64
     env:
-      LLVM_MINGW: llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64
-      LLVM_MINGW_SHA256: 7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be
+      LLVM_MINGW: llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64
+      LLVM_MINGW_SHA256: 3977993456c53a4347f444c103d84db2dc05a83e358c3a30816601ed1ad6a9a7
       # Windows has no system zlib, so it is built here and linked into the DLLs (PNG and APNG decoders need it)
       ZLIB_VERSION: "1.4"
       ZLIB_SHA256: 02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584
@@ -153,7 +153,10 @@ jobs:
             llvm-dlltool -m ${{ matrix.machine }} -d "$def" -D "$base.dll" -l "bin/${base%-*}.lib"
           done
           ls -la bin lib
-          for dll in bin/*.dll; do echo "== $dll"; llvm-objdump -p "$dll" | grep 'DLL Name'; done
+          for dll in bin/*.dll; do echo "== $dll"; llvm-objdump -p "$dll" | grep 'DLL Name' | tee -a imports.txt; done
+          # stop here if a DLL needs the Universal C Runtime, which Windows 7 and 8.1 do not include
+          if grep -i 'api-ms-win-crt\|ucrtbase' imports.txt; then exit 1; fi
+          rm imports.txt
           cd "$GITHUB_WORKSPACE" && tar -C out -cf ${{ matrix.folder }}.tar .
 
       - uses: actions/upload-artifact@v4
