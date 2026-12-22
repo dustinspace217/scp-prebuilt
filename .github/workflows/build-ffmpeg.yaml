@@ -112,7 +112,7 @@ jobs:
           echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | sha256sum -c -
           tar -xJf ffmpeg.tar.xz
           mv "ffmpeg-${FFMPEG_VERSION}" src
-          curl -sSfL -o zlib.tar.gz "https://zlib.net/fossils/zlib-${ZLIB_VERSION}.tar.gz"
+          curl -sSfL -o zlib.tar.gz "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz"
           echo "${ZLIB_SHA256}  zlib.tar.gz" | sha256sum -c -
           tar -xzf zlib.tar.gz
 
