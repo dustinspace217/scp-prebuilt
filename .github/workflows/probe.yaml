@@ -23,10 +23,10 @@ jobs:
       - name: Run
         shell: pwsh
         run: |
-          foreach ($a in 'x64','x86') { foreach ($v in 'old','new') { foreach ($c in 'normal','failed','before','after') {
+          foreach ($a in 'x64','x86') { foreach ($v in 'old','new') { foreach ($c in 'normal','failed','before','after','threads') {
             $p = Start-Process -FilePath ".\${v}_$a.exe" -ArgumentList $c -NoNewWindow -PassThru -RedirectStandardOutput out.txt
             $null = $p.Handle
-            if ($p.WaitForExit(10000)) { $r = 'exit 0x{0:X8}' -f $p.ExitCode } else { $p.Kill(); $p.WaitForExit(); $r = 'HUNG (10 s)' }
+            if ($p.WaitForExit(30000)) { $r = 'exit 0x{0:X8}' -f $p.ExitCode } else { $p.Kill(); $p.WaitForExit(); $r = 'HUNG (30 s)' }
             Write-Host "RESULT $a $v $c : $r | $((Get-Content out.txt) -join ' / ')"
           } } }
           exit 0
