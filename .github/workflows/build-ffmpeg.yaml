@@ -5,6 +5,8 @@ name: Build FFmpeg
 # SHA-256 before it is built. --disable-autodetect keeps whatever the build machine has installed out of the libraries.
 on:
   workflow_dispatch:
+  push:
+    branches: ['ci-test/**']
 
 permissions:
   contents: read
@@ -18,59 +20,6 @@ env:
     --disable-network --disable-encoders --disable-hwaccels --disable-muxers --disable-debug
 
 jobs:
-  mac:
-    runs-on: macos-latest
-    steps:
-      - name: Tools
-        run: brew install nasm pkg-config
-
-      - name: Source
-        run: |
-          curl -sSfL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
-          echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | shasum -a 256 -c -
-          tar -xJf ffmpeg.tar.xz
-          mv "ffmpeg-${FFMPEG_VERSION}" src
-
-      - name: Build both architectures
-        run: |
-          set -e
-          for arch in arm64 x86_64; do
-            if [ "$arch" = arm64 ]; then min=11.0; else min=10.15; fi
-            mkdir "build-$arch" && cd "build-$arch"
-            ../src/configure --prefix="$GITHUB_WORKSPACE/out-$arch" \
-              --enable-cross-compile --target-os=darwin --arch="$arch" --cc="clang -arch $arch" \
-              --extra-cflags="-mmacosx-version-min=$min" --extra-ldflags="-mmacosx-version-min=$min" \
-              --install-name-dir="@executable_path/../Frameworks" --enable-zlib $COMMON_OPTIONS
-            make -j"$(sysctl -n hw.ncpu)"
-            make install
-            cd ..
-          done
-
-      - name: Join into universal dylibs and sign them
-        run: |
-          set -e
-          mkdir -p out/lib
-          cp -R out-arm64/include out/include
-          cd out-arm64/lib
-          for f in *.dylib; do
-            if [ -L "$f" ]; then
-              cp -P "$f" "../../out/lib/$f"
-            else
-              lipo -create "$f" "../../out-x86_64/lib/$f" -output "../../out/lib/$f"
-            fi
-          done
-          cd ../../out/lib
-          # the linker signs only the native arm64 slice; sign both, as the 3.4 libraries were
-          for f in *.dylib; do [ -L "$f" ] || codesign -s - --force "$f"; done
-          for f in *.dylib; do [ -L "$f" ] || { lipo -info "$f"; codesign -dv "$f" 2>&1 | grep -E 'Signature|Format'; otool -L "$f"; }; done
-          cd "$GITHUB_WORKSPACE" && rm -rf out/lib/pkgconfig out/share && tar -C out -cf mac.tar .
-
-      # a tar, because the artifact upload would turn the libraries' symlinks into copies
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mac-ffmpeg-${{ env.FFMPEG_VERSION }}
-          path: mac.tar
-
   windows:
     # MinGW cross-compile, as the current Windows libraries were; llvm-mingw covers ARM64 as well as x86 and x64.
     runs-on: ubuntu-24.04
@@ -163,85 +112,3 @@ jobs:
         with:
           name: ${{ matrix.folder }}-ffmpeg-${{ env.FFMPEG_VERSION }}
           path: ${{ matrix.folder }}.tar
-
-  linux:
-    # Built in manylinux2014 (CentOS 7, glibc 2.17), the same glibc floor as the current Linux libraries. The build
-    # runs through docker run, because the upload action cannot run inside a glibc 2.17 job container.
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - folder: linux
-            runner: ubuntu-24.04
-            image: quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd
-            arch: x86_64
-          - folder: linux_arm64
-            runner: ubuntu-24.04-arm
-            image: quay.io/pypa/manylinux2014_aarch64@sha256:9ca301a3e225feaec0fb59af402586a512dbf89d1c0db74984a7c9b60d20d1a0
-            arch: aarch64
-    runs-on: ${{ matrix.runner }}
-    env:
-      NASM_VERSION: 2.16.03
-      NASM_SHA256: 1412a1c760bbd05db026b6c0d1657affd6631cd0a63cddb6f73cc6d4aa616148
-    steps:
-      - name: Source
-        run: |
-          curl -sSfL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
-          echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | sha256sum -c -
-          curl -sSfL -o nasm.tar.xz "https://www.nasm.us/pub/nasm/releasebuilds/${NASM_VERSION}/nasm-${NASM_VERSION}.tar.xz"
-          echo "${NASM_SHA256}  nasm.tar.xz" | sha256sum -c -
-
-      - name: Build
-        run: |
-          cat > build.sh <<'EOF'
-          set -e
-          cd /work
-          yum -y -q install zlib-devel
-          if [ "$ARCH" = x86_64 ]; then
-            tar -xJf nasm.tar.xz && cd "nasm-${NASM_VERSION}" && ./configure -q --prefix=/usr/local && make -j"$(nproc)" && make install && cd ..
-          fi
-          tar -xJf ffmpeg.tar.xz && mkdir build && cd build
-          "../ffmpeg-${FFMPEG_VERSION}/configure" --prefix=/work/out --arch="$ARCH" \
-            --enable-pthreads --enable-zlib $COMMON_OPTIONS | tee configure.log
-          grep -E '^(threading support|External libraries)' -A2 configure.log
-          make -j"$(nproc)"
-          make install
-          rm -rf /work/out/share /work/out/lib/pkgconfig
-          cd /work/out/lib
-          strip --strip-unneeded *.so.*.*.*
-          ls -la
-          for f in *.so.*.*.*; do echo "== $f"; objdump -p "$f" | grep -E 'NEEDED|SONAME'; objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1; done
-          cd /work && tar -C out -cf "$FOLDER.tar" .
-          chown -R "$OWNER" /work/out "/work/$FOLDER.tar"
-          EOF
-          docker run --rm -v "$PWD:/work" -e ARCH=${{ matrix.arch }} -e FOLDER=${{ matrix.folder }} -e FFMPEG_VERSION \
-            -e NASM_VERSION -e COMMON_OPTIONS -e OWNER="$(id -u):$(id -g)" ${{ matrix.image }} bash /work/build.sh
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.folder }}-ffmpeg-${{ env.FFMPEG_VERSION }}
-          path: ${{ matrix.folder }}.tar
-
-  assemble:
-    # One tar laid out like the repository: <platform>/ffmpeg for every platform.
-    needs: [mac, windows, linux]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: built
-          merge-multiple: true
-      - name: Lay out
-        run: |
-          set -e
-          for t in built/*.tar; do
-            platform=$(basename "$t" .tar)
-            mkdir -p "repo/$platform/ffmpeg"
-            tar -C "repo/$platform/ffmpeg" -xf "$t"
-          done
-          find repo -maxdepth 4 | sort
-          tar -C repo -cf "ffmpeg-${FFMPEG_VERSION}-all-platforms.tar" .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ffmpeg-${{ env.FFMPEG_VERSION }}-all-platforms
-          path: ffmpeg-${{ env.FFMPEG_VERSION }}-all-platforms.tar
