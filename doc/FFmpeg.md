@@ -45,8 +45,8 @@ in the install directory.
 
 DLLs for x86, x64 and ARM64, cross-compiled on Linux with [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (the
 msvcrt build, pinned by version and checksum in the workflow). Not its UCRT build: Windows 7 and 8.1 include `msvcrt.dll`
-but get the Universal C Runtime only from an update, and FSO needs it for nothing else. The workflow stops if a DLL
-imports it.
+but get the Universal C Runtime only from an update, and nothing else in the x86 and x64 builds of `fs2_open` needs
+it. The workflow stops if a DLL imports it.
 
 - `--enable-cross-compile --target-os=mingw32 --arch=<i686|x86_64|aarch64> --cross-prefix=<triple>-` with the
   llvm-mingw clang, `llvm-ar`, `llvm-nm`, `llvm-ranlib` and `llvm-strip`, and `--enable-w32threads`.
