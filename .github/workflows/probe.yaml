@@ -23,7 +23,7 @@ jobs:
       - name: Run
         shell: pwsh
         run: |
-          foreach ($a in 'x64','x86') { foreach ($v in 'old','new') { foreach ($c in 'normal','failed','before','after','threads') {
+          foreach ($a in 'x64','x86') { foreach ($v in 'old','new') { foreach ($c in 'normal','failed','before','after','threads','nested') {
             $p = Start-Process -FilePath ".\${v}_$a.exe" -ArgumentList $c -NoNewWindow -PassThru -RedirectStandardOutput out.txt
             $null = $p.Handle
             if ($p.WaitForExit(30000)) { $r = 'exit 0x{0:X8}' -f $p.ExitCode } else { $p.Kill(); $p.WaitForExit(); $r = 'HUNG (30 s)' }
